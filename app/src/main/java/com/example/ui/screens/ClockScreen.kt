@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.text.format.DateFormat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -23,6 +24,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.LightMode
@@ -54,12 +56,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.alarm.WorldClockUtils
 import com.example.data.local.WorldCityEntity
 import com.example.ui.components.AnalogClockView
 import com.example.ui.theme.AmberAccent
@@ -92,23 +96,39 @@ fun ClockScreen(
     val worldCities by viewModel.worldCities.collectAsState()
     val showAddCityDialog by viewModel.showAddCityDialog.collectAsState()
 
+    val context = LocalContext.current
     var showAnalogClock by remember { mutableStateOf(true) }
+    var use24Hour by remember { mutableStateOf(DateFormat.is24HourFormat(context)) }
 
-    val calendar = remember(currentTimeMs) {
-        Calendar.getInstance().apply { timeInMillis = currentTimeMs }
+    val localTzId = TimeZone.getDefault().id
+    val locale = Locale.getDefault()
+    val localTz = remember(localTzId) { TimeZone.getTimeZone(localTzId) }
+
+    val calendar = remember(currentTimeMs, localTz) {
+        Calendar.getInstance(localTz).apply { timeInMillis = currentTimeMs }
     }
 
     val hour = calendar.get(Calendar.HOUR)
-    val hour24 = calendar.get(Calendar.HOUR_OF_DAY)
     val minute = calendar.get(Calendar.MINUTE)
     val second = calendar.get(Calendar.SECOND)
     val millis = calendar.get(Calendar.MILLISECOND)
     val smoothSecond = second + (millis / 1000f)
 
-    val dateFormat = remember { SimpleDateFormat("EEEE, MMMM d", Locale.getDefault()) }
-    val timeFormat12 = remember { SimpleDateFormat("hh:mm", Locale.getDefault()) }
-    val amPmFormat = remember { SimpleDateFormat("a", Locale.getDefault()) }
-    val secFormat = remember { SimpleDateFormat("ss", Locale.getDefault()) }
+    val dateFormat = remember(localTzId, locale) {
+        SimpleDateFormat("EEEE, MMMM d", locale).apply { timeZone = localTz }
+    }
+    val timeFormat12 = remember(localTzId, locale) {
+        SimpleDateFormat("hh:mm", locale).apply { timeZone = localTz }
+    }
+    val timeFormat24 = remember(localTzId, locale) {
+        SimpleDateFormat("HH:mm", locale).apply { timeZone = localTz }
+    }
+    val amPmFormat = remember(localTzId, locale) {
+        SimpleDateFormat("a", locale).apply { timeZone = localTz }
+    }
+    val secFormat = remember(localTzId, locale) {
+        SimpleDateFormat("ss", locale).apply { timeZone = localTz }
+    }
 
     val primaryColor = MaterialTheme.colorScheme.primary
 
@@ -149,7 +169,7 @@ fun ClockScreen(
                     ) {
                         // Date & Timezone Header
                         Text(
-                            text = dateFormat.format(Date(currentTimeMs)).uppercase(),
+                            text = dateFormat.format(Date(currentTimeMs)).uppercase(locale),
                             color = primaryColor,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold,
@@ -183,7 +203,7 @@ fun ClockScreen(
                                     .clickable { showAnalogClock = true }
                             ) {
                                 Text(
-                                    text = timeFormat12.format(Date(currentTimeMs)),
+                                    text = (if (use24Hour) timeFormat24 else timeFormat12).format(Date(currentTimeMs)),
                                     color = TextPrimary,
                                     fontSize = 64.sp,
                                     fontWeight = FontWeight.Light,
@@ -199,19 +219,21 @@ fun ClockScreen(
                                         fontWeight = FontWeight.Bold,
                                         fontFamily = FontFamily.Monospace
                                     )
-                                    Text(
-                                        text = amPmFormat.format(Date(currentTimeMs)),
-                                        color = TextSecondary,
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
+                                    if (!use24Hour) {
+                                        Text(
+                                            text = amPmFormat.format(Date(currentTimeMs)),
+                                            color = TextSecondary,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
                                 }
                             }
                         }
 
                         Spacer(modifier = Modifier.height(12.dp))
 
-                        // Switch Analog / Digital Button
+                        // Switch Analog / Digital & 12h / 24h Buttons
                         Row(
                             horizontalArrangement = Arrangement.Center,
                             verticalAlignment = Alignment.CenterVertically
@@ -231,6 +253,20 @@ fun ClockScreen(
                                     text = if (showAnalogClock) "Show Digital" else "Show Analog",
                                     color = TextSecondary,
                                     fontSize = 12.sp
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.width(8.dp))
+
+                            TextButton(
+                                onClick = { use24Hour = !use24Hour },
+                                modifier = Modifier.testTag("toggle_24h_button")
+                            ) {
+                                Text(
+                                    text = if (use24Hour) "24H" else "12H",
+                                    color = TextSecondary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
                                 )
                             }
                         }
@@ -281,6 +317,7 @@ fun ClockScreen(
                 WorldCityCard(
                     city = city,
                     currentTimeMs = currentTimeMs,
+                    use24Hour = use24Hour,
                     primaryColor = primaryColor,
                     onDelete = { viewModel.deleteWorldCity(city) }
                 )
@@ -295,6 +332,7 @@ fun ClockScreen(
         if (showAddCityDialog) {
             AddCityDialog(
                 primaryColor = primaryColor,
+                existingCities = worldCities,
                 onDismiss = { viewModel.dismissAddCityDialog() },
                 onAddCity = { cityName, country, timeZoneId ->
                     viewModel.addWorldCity(cityName, country, timeZoneId)
@@ -308,24 +346,21 @@ fun ClockScreen(
 fun WorldCityCard(
     city: WorldCityEntity,
     currentTimeMs: Long,
+    use24Hour: Boolean = false,
     primaryColor: Color,
     onDelete: () -> Unit
 ) {
+    val localTzId = TimeZone.getDefault().id
     val tz = remember(city.timeZoneId) { TimeZone.getTimeZone(city.timeZoneId) }
-    val localTz = remember { TimeZone.getDefault() }
+    val localTz = remember(localTzId) { TimeZone.getTimeZone(localTzId) }
 
     val cityCalendar = remember(currentTimeMs, tz) {
         Calendar.getInstance(tz).apply { timeInMillis = currentTimeMs }
     }
 
-    val localCalendar = remember(currentTimeMs, localTz) {
-        Calendar.getInstance(localTz).apply { timeInMillis = currentTimeMs }
-    }
-
-    // Time difference calculation
-    val offsetDiffHours = (tz.getOffset(currentTimeMs) - localTz.getOffset(currentTimeMs)) / (1000 * 60 * 60)
-    val isAhead = offsetDiffHours >= 0
-    val diffText = if (offsetDiffHours == 0) "Same time" else "${if (isAhead) "+" else ""}$offsetDiffHours hrs"
+    // Accurate timezone offset difference (handles 30m and 45m zones) and day delta
+    val diffText = WorldClockUtils.formatOffsetDifference(tz, localTz, currentTimeMs)
+    val dayText = WorldClockUtils.formatRelativeDay(tz, localTz, currentTimeMs)
 
     val cityHour = cityCalendar.get(Calendar.HOUR)
     val cityHourDisplay = if (cityHour == 0) 12 else cityHour
@@ -374,7 +409,7 @@ fun WorldCityCard(
                 Spacer(modifier = Modifier.height(4.dp))
 
                 Text(
-                    text = "${city.country} • $diffText",
+                    text = "$dayText • $diffText • ${city.country}",
                     color = TextSecondary,
                     fontSize = 13.sp
                 )
@@ -382,20 +417,26 @@ fun WorldCityCard(
 
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = String.format(Locale.US, "%d:%02d", cityHourDisplay, cityMinute),
+                    text = if (use24Hour) {
+                        String.format(Locale.US, "%02d:%02d", cityHour24, cityMinute)
+                    } else {
+                        String.format(Locale.US, "%d:%02d", cityHourDisplay, cityMinute)
+                    },
                     color = TextPrimary,
                     fontSize = 28.sp,
                     fontWeight = FontWeight.SemiBold,
                     fontFamily = FontFamily.Monospace
                 )
-                Spacer(modifier = Modifier.width(4.dp))
-                Text(
-                    text = cityAmPm,
-                    color = primaryColor,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(top = 8.dp)
-                )
+                if (!use24Hour) {
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = cityAmPm,
+                        color = primaryColor,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(top = 8.dp)
+                    )
+                }
 
                 Spacer(modifier = Modifier.width(12.dp))
                 IconButton(
@@ -417,6 +458,7 @@ fun WorldCityCard(
 @Composable
 fun AddCityDialog(
     primaryColor: Color,
+    existingCities: List<WorldCityEntity> = emptyList(),
     onDismiss: () -> Unit,
     onAddCity: (String, String, String) -> Unit
 ) {
@@ -503,12 +545,16 @@ fun AddCityDialog(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     items(filteredCities) { (cityName, country, tzId) ->
+                        val isAdded = existingCities.any {
+                            it.timeZoneId.equals(tzId, ignoreCase = true) &&
+                                it.cityName.equals(cityName, ignoreCase = true)
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(DarkSurfaceVariant)
-                                .clickable {
+                                .background(if (isAdded) DarkSurfaceVariant.copy(alpha = 0.55f) else DarkSurfaceVariant)
+                                .clickable(enabled = !isAdded) {
                                     onAddCity(cityName, country, tzId)
                                 }
                                 .padding(horizontal = 16.dp, vertical = 12.dp),
@@ -518,20 +564,20 @@ fun AddCityDialog(
                             Column {
                                 Text(
                                     text = cityName,
-                                    color = TextPrimary,
+                                    color = if (isAdded) TextSecondary else TextPrimary,
                                     fontSize = 16.sp,
                                     fontWeight = FontWeight.SemiBold
                                 )
                                 Text(
-                                    text = country,
-                                    color = TextSecondary,
+                                    text = if (isAdded) "$country • Added" else country,
+                                    color = if (isAdded) TextTertiary else TextSecondary,
                                     fontSize = 12.sp
                                 )
                             }
                             Icon(
-                                imageVector = Icons.Default.Add,
-                                contentDescription = "Add",
-                                tint = primaryColor,
+                                imageVector = if (isAdded) Icons.Default.Check else Icons.Default.Add,
+                                contentDescription = if (isAdded) "Added" else "Add",
+                                tint = if (isAdded) TextTertiary else primaryColor,
                                 modifier = Modifier.size(20.dp)
                             )
                         }

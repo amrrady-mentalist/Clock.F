@@ -78,6 +78,7 @@ fun TimerScreen(
     val remainingSeconds by viewModel.timerRemainingSeconds.collectAsState()
     val isRunning by viewModel.isTimerRunning.collectAsState()
     val isFinished by viewModel.isTimerFinished.collectAsState()
+    val timerEndWallTimeMs by viewModel.timerEndWallTimeMs.collectAsState()
 
     val primaryColor = MaterialTheme.colorScheme.primary
 
@@ -93,9 +94,13 @@ fun TimerScreen(
     val minutesList = remember { (0..59).map { String.format(Locale.US, "%02d", it) } }
     val secondsList = remember { (0..59).map { String.format(Locale.US, "%02d", it) } }
 
-    var pickerHours by remember { mutableIntStateOf(0) }
-    var pickerMinutes by remember { mutableIntStateOf(5) }
-    var pickerSeconds by remember { mutableIntStateOf(0) }
+    var pickerHours by remember { mutableIntStateOf(totalSeconds / 3600) }
+    var pickerMinutes by remember { mutableIntStateOf((totalSeconds % 3600) / 60) }
+    var pickerSeconds by remember { mutableIntStateOf(totalSeconds % 60) }
+
+    // Show the duration wheel picker whenever the timer is idle (not running and untouched)
+    val isIdle = !isRunning && !isFinished && (remainingSeconds == 0 || remainingSeconds == totalSeconds)
+    val showPicker = isIdle
 
     val presetTimes = listOf(
         "1 min" to 60,
@@ -105,6 +110,15 @@ fun TimerScreen(
         "30 min" to 1800,
         "1 hr" to 3600
     )
+
+    val endTimeLabel = remember(timerEndWallTimeMs) {
+        if (timerEndWallTimeMs > 0L) {
+            java.text.SimpleDateFormat("h:mm:ss a", Locale.getDefault())
+                .format(java.util.Date(timerEndWallTimeMs))
+        } else {
+            null
+        }
+    }
 
     Box(
         modifier = modifier
@@ -118,7 +132,7 @@ fun TimerScreen(
         ) {
             Spacer(modifier = Modifier.height(20.dp))
 
-            if (isRunning || remainingSeconds > 0 && !isFinished) {
+            if (!showPicker && (isRunning || (remainingSeconds > 0 && !isFinished))) {
                 // Running / Paused Timer Circular Dial
                 CircularProgressTimer(
                     progress = progress,
@@ -149,6 +163,15 @@ fun TimerScreen(
                             fontWeight = FontWeight.Bold,
                             letterSpacing = 1.2.sp
                         )
+
+                        if (isRunning && endTimeLabel != null) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "Ends $endTimeLabel",
+                                color = TextSecondary,
+                                fontSize = 12.sp
+                            )
+                        }
                     }
                 }
             } else {
@@ -266,7 +289,7 @@ fun TimerScreen(
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                if (isRunning || remainingSeconds > 0) {
+                if (!showPicker && (isRunning || remainingSeconds > 0)) {
                     // Reset Button
                     Box(
                         modifier = Modifier

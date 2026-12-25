@@ -3,10 +3,17 @@ package com.example.ui.viewmodel
 import android.app.Application
 import android.content.Context
 import android.os.Build
+import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.alarm.AlarmForegroundService
+import com.example.alarm.AlarmNotificationHelper
+import com.example.alarm.AlarmScheduler
+import com.example.alarm.AlarmSoundController
+import com.example.alarm.AlarmTimeCalculator
+import com.example.alarm.TimerPrefs
 import com.example.data.local.AlarmEntity
 import com.example.data.local.AppDatabase
 import com.example.data.local.SecretConfigEntity
@@ -104,7 +111,11 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
     private val _isTimerFinished = MutableStateFlow(false)
     val isTimerFinished = _isTimerFinished.asStateFlow()
 
+    private val _timerEndWallTimeMs = MutableStateFlow(0L)
+    val timerEndWallTimeMs = _timerEndWallTimeMs.asStateFlow()
+
     private var timerJob: Job? = null
+    private var timerEndElapsedMs = 0L
 
     // Discreet feedback message toast/banner
     private val _discreetNotice = MutableStateFlow<String?>(null)
@@ -122,11 +133,40 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
         val database = AppDatabase.getDatabase(application, viewModelScope)
         repository = ClockRepository(database.clockDao())
 
+        AlarmNotificationHelper.ensureChannels(application)
+
         alarms = repository.allAlarms
             .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
         worldCities = repository.allWorldCities
             .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+        // Ensure all enabled alarms are actually registered with AlarmManager on startup
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val enabled = repository.getEnabledAlarmsOnce()
+                AlarmScheduler.rescheduleAll(application, enabled)
+            } catch (_: Exception) {}
+        }
+
+        // Restore any active or paused countdown timer
+        restoreTimerState()
+
+        // Mirror active foreground-service alarm/timer ring events into UI state
+        viewModelScope.launch {
+            AlarmForegroundService.activeRing.collect { event ->
+                if (event != null) {
+                    if (event.isTimer) {
+                        _isTimerRunning.value = false
+                        _isTimerFinished.value = true
+                        _timerRemainingSeconds.value = 0
+                        _timerEndWallTimeMs.value = 0L
+                    } else if (event.alarm != null) {
+                        _ringingAlarm.value = event.alarm
+                    }
+                }
+            }
+        }
 
         viewModelScope.launch {
             repository.secretConfig.collect { config ->
@@ -181,11 +221,19 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun saveAlarm(alarm: AlarmEntity) {
+        val app = getApplication<Application>()
         viewModelScope.launch(Dispatchers.IO) {
-            if (alarm.id == 0L) {
-                repository.insertAlarm(alarm)
+            val savedAlarm = if (alarm.id == 0L) {
+                val newId = repository.insertAlarm(alarm)
+                alarm.copy(id = newId)
             } else {
                 repository.updateAlarm(alarm)
+                alarm
+            }
+            if (savedAlarm.isEnabled) {
+                AlarmScheduler.scheduleAlarm(app, savedAlarm)
+            } else {
+                AlarmScheduler.cancelAlarm(app, savedAlarm.id)
             }
         }
         _showAlarmDialog.value = false
@@ -193,24 +241,60 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun deleteAlarm(alarm: AlarmEntity) {
+        val app = getApplication<Application>()
+        AlarmScheduler.cancelAlarm(app, alarm.id)
         viewModelScope.launch(Dispatchers.IO) {
             repository.deleteAlarm(alarm)
         }
     }
 
     fun toggleAlarm(alarm: AlarmEntity) {
+        val app = getApplication<Application>()
+        val newEnabled = !alarm.isEnabled
         viewModelScope.launch(Dispatchers.IO) {
-            repository.toggleAlarm(alarm.id, !alarm.isEnabled)
+            repository.toggleAlarm(alarm.id, newEnabled)
+            if (newEnabled) {
+                AlarmScheduler.scheduleAlarm(app, alarm.copy(isEnabled = true))
+            } else {
+                AlarmScheduler.cancelAlarm(app, alarm.id)
+            }
         }
     }
 
     fun testRingAlarm(alarm: AlarmEntity) {
         _ringingAlarm.value = alarm
-        performHaptic(pattern = longArrayOf(0, 300, 200, 300))
+        AlarmSoundController.start(
+            context = getApplication<Application>(),
+            ringtoneName = alarm.ringtone,
+            vibrate = alarm.vibrate,
+            isTimer = false
+        )
+    }
+
+    fun snoozeRingingAlarm(alarm: AlarmEntity) {
+        val app = getApplication<Application>()
+        _ringingAlarm.value = null
+        AlarmSoundController.stop()
+        if (AlarmForegroundService.activeRing.value != null) {
+            AlarmForegroundService.snoozeAlarm(app, alarm)
+        } else if (alarm.id > 0L) {
+            AlarmScheduler.scheduleSnooze(app, alarm)
+        }
     }
 
     fun dismissRingingAlarm() {
+        val app = getApplication<Application>()
+        val currentAlarm = _ringingAlarm.value
+        val activeServiceRing = AlarmForegroundService.activeRing.value
         _ringingAlarm.value = null
+        AlarmSoundController.stop()
+        if (activeServiceRing != null && !activeServiceRing.isTimer) {
+            AlarmForegroundService.dismissAlarm(
+                app,
+                currentAlarm?.id ?: activeServiceRing.alarm?.id ?: -1L,
+                currentAlarm?.daysOfWeek ?: activeServiceRing.alarm?.daysOfWeek ?: ""
+            )
+        }
     }
 
     // ==========================================
@@ -225,14 +309,20 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun addWorldCity(cityName: String, country: String, timeZoneId: String) {
-        viewModelScope.launch(Dispatchers.IO) {
-            repository.insertWorldCity(
-                WorldCityEntity(
-                    cityName = cityName,
-                    country = country,
-                    timeZoneId = timeZoneId
+        val alreadyExists = worldCities.value.any {
+            it.timeZoneId.equals(timeZoneId, ignoreCase = true) &&
+                it.cityName.equals(cityName, ignoreCase = true)
+        }
+        if (!alreadyExists) {
+            viewModelScope.launch(Dispatchers.IO) {
+                repository.insertWorldCity(
+                    WorldCityEntity(
+                        cityName = cityName,
+                        country = country,
+                        timeZoneId = timeZoneId
+                    )
                 )
-            )
+            }
         }
         _showAddCityDialog.value = false
     }
@@ -249,11 +339,11 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
     fun startStopwatch() {
         if (_isStopwatchRunning.value) return
         _isStopwatchRunning.value = true
-        stopwatchStartTime = System.currentTimeMillis() - stopwatchAccumulated
+        stopwatchStartTime = SystemClock.elapsedRealtime() - stopwatchAccumulated
 
         stopwatchJob = viewModelScope.launch(Dispatchers.Default) {
             while (isActive) {
-                _stopwatchTimeMs.value = System.currentTimeMillis() - stopwatchStartTime
+                _stopwatchTimeMs.value = SystemClock.elapsedRealtime() - stopwatchStartTime
                 delay(10)
             }
         }
@@ -341,54 +431,155 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
     // ==========================================
     // TIMER OPERATIONS
     // ==========================================
+    private fun restoreTimerState() {
+        val app = getApplication<Application>()
+        val saved = TimerPrefs.load(app)
+        _timerTotalSeconds.value = saved.totalSeconds
+
+        if (saved.isRunning && saved.endWallTimeMs > 0L) {
+            val remainingMs = saved.endWallTimeMs - System.currentTimeMillis()
+            if (remainingMs > 0L) {
+                val remainingSecs = ((remainingMs + 999L) / 1000L).toInt()
+                _timerRemainingSeconds.value = remainingSecs
+                _timerEndWallTimeMs.value = saved.endWallTimeMs
+                timerEndElapsedMs = SystemClock.elapsedRealtime() + remainingMs
+                _isTimerRunning.value = true
+                _isTimerFinished.value = false
+                AlarmScheduler.scheduleTimer(app, remainingMs)
+                launchTimerTicker()
+            } else {
+                // Timer expired while app was closed
+                TimerPrefs.clearRunningTimer(app)
+                _timerRemainingSeconds.value = 0
+                _timerEndWallTimeMs.value = 0L
+                _isTimerRunning.value = false
+                _isTimerFinished.value = true
+            }
+        } else {
+            _timerRemainingSeconds.value = saved.remainingSeconds
+            _timerEndWallTimeMs.value = 0L
+            _isTimerRunning.value = false
+            _isTimerFinished.value = false
+        }
+    }
+
+    private fun launchTimerTicker() {
+        timerJob?.cancel()
+        timerJob = viewModelScope.launch(Dispatchers.Default) {
+            while (isActive) {
+                val remainingMs = timerEndElapsedMs - SystemClock.elapsedRealtime()
+                if (remainingMs <= 0L) {
+                    val app = getApplication<Application>()
+                    _timerRemainingSeconds.value = 0
+                    _timerEndWallTimeMs.value = 0L
+                    _isTimerRunning.value = false
+                    _isTimerFinished.value = true
+                    TimerPrefs.clearRunningTimer(app)
+                    AlarmScheduler.cancelTimer(app)
+                    AlarmSoundController.start(
+                        context = app,
+                        ringtoneName = "Default Alarm",
+                        vibrate = true,
+                        isTimer = true
+                    )
+                    break
+                }
+                val secs = ((remainingMs + 999L) / 1000L).toInt()
+                _timerRemainingSeconds.value = secs
+                delay(200)
+            }
+        }
+    }
+
     fun setTimerDuration(hours: Int, minutes: Int, seconds: Int) {
         val total = (hours * 3600) + (minutes * 60) + seconds
         if (total > 0) {
+            val app = getApplication<Application>()
+            timerJob?.cancel()
+            AlarmScheduler.cancelTimer(app)
+            _isTimerRunning.value = false
             _timerTotalSeconds.value = total
             _timerRemainingSeconds.value = total
+            _timerEndWallTimeMs.value = 0L
             _isTimerFinished.value = false
+            TimerPrefs.savePausedTimer(app, total, total)
         }
     }
 
     fun startTimer() {
         if (_timerRemainingSeconds.value <= 0) return
+        val app = getApplication<Application>()
+        val remainingMs = _timerRemainingSeconds.value * 1000L
+        val endWallMs = System.currentTimeMillis() + remainingMs
+        timerEndElapsedMs = SystemClock.elapsedRealtime() + remainingMs
+
+        _timerEndWallTimeMs.value = endWallMs
         _isTimerRunning.value = true
         _isTimerFinished.value = false
 
-        timerJob?.cancel()
-        timerJob = viewModelScope.launch(Dispatchers.Default) {
-            while (isActive && _timerRemainingSeconds.value > 0) {
-                delay(1000)
-                _timerRemainingSeconds.update { (it - 1).coerceAtLeast(0) }
-            }
-            if (_timerRemainingSeconds.value == 0) {
-                _isTimerRunning.value = false
-                _isTimerFinished.value = true
-                performHaptic(pattern = longArrayOf(0, 500, 300, 500, 300, 500))
-            }
-        }
+        TimerPrefs.saveRunningTimer(app, _timerTotalSeconds.value, endWallMs)
+        AlarmScheduler.scheduleTimer(app, remainingMs)
+        launchTimerTicker()
     }
 
     fun pauseTimer() {
+        val app = getApplication<Application>()
         timerJob?.cancel()
+        if (_isTimerRunning.value) {
+            val remainingMs = (timerEndElapsedMs - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+            val remainingSecs = ((remainingMs + 999L) / 1000L).toInt()
+            _timerRemainingSeconds.value = remainingSecs
+        }
+        _timerEndWallTimeMs.value = 0L
         _isTimerRunning.value = false
+        AlarmScheduler.cancelTimer(app)
+        TimerPrefs.savePausedTimer(app, _timerTotalSeconds.value, _timerRemainingSeconds.value)
     }
 
     fun resetTimer() {
+        val app = getApplication<Application>()
         timerJob?.cancel()
+        AlarmScheduler.cancelTimer(app)
+        if (AlarmForegroundService.activeRing.value?.isTimer == true) {
+            AlarmForegroundService.dismissTimer(app)
+        } else {
+            AlarmSoundController.stop()
+        }
         _isTimerRunning.value = false
         _isTimerFinished.value = false
+        _timerEndWallTimeMs.value = 0L
         _timerRemainingSeconds.value = _timerTotalSeconds.value
+        TimerPrefs.savePausedTimer(app, _timerTotalSeconds.value, _timerTotalSeconds.value)
     }
 
     fun addTimerSeconds(seconds: Int) {
+        val app = getApplication<Application>()
         _timerRemainingSeconds.update { it + seconds }
         _timerTotalSeconds.update { it + seconds }
+        if (_isTimerRunning.value) {
+            timerEndElapsedMs += seconds * 1000L
+            val newEndWallMs = _timerEndWallTimeMs.value + (seconds * 1000L)
+            _timerEndWallTimeMs.value = newEndWallMs
+            val remainingMs = (timerEndElapsedMs - SystemClock.elapsedRealtime()).coerceAtLeast(1000L)
+            TimerPrefs.saveRunningTimer(app, _timerTotalSeconds.value, newEndWallMs)
+            AlarmScheduler.scheduleTimer(app, remainingMs)
+        } else {
+            TimerPrefs.savePausedTimer(app, _timerTotalSeconds.value, _timerRemainingSeconds.value)
+        }
     }
 
     fun dismissTimerFinished() {
+        val app = getApplication<Application>()
         _isTimerFinished.value = false
+        _timerEndWallTimeMs.value = 0L
         _timerRemainingSeconds.value = _timerTotalSeconds.value
+        TimerPrefs.savePausedTimer(app, _timerTotalSeconds.value, _timerTotalSeconds.value)
+        AlarmScheduler.cancelTimer(app)
+        if (AlarmForegroundService.activeRing.value?.isTimer == true) {
+            AlarmForegroundService.dismissTimer(app)
+        } else {
+            AlarmSoundController.stop()
+        }
     }
 
     // ==========================================
@@ -557,6 +748,22 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             performHaptic(pattern = longArrayOf(0, 100))
         }
+    }
+
+    fun rescheduleAllAlarms() {
+        val app = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                AlarmScheduler.rescheduleAll(app, repository.getEnabledAlarmsOnce())
+            } catch (_: Exception) {}
+        }
+    }
+
+    override fun onCleared() {
+        if (AlarmForegroundService.activeRing.value == null) {
+            AlarmSoundController.stop()
+        }
+        super.onCleared()
     }
 
     private fun performHaptic(pattern: LongArray) {

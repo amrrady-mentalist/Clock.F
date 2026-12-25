@@ -1,5 +1,11 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import android.view.KeyEvent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -29,8 +35,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Alarm
@@ -40,9 +48,12 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Snooze
 import androidx.compose.material.icons.filled.Vibration
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -74,12 +85,17 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import com.example.alarm.AlarmScheduler
+import com.example.alarm.AlarmSoundController
+import com.example.alarm.AlarmTimeCalculator
 import com.example.data.local.AlarmEntity
 import com.example.data.local.SecretConfigEntity
 import com.example.ui.components.WheelPicker
@@ -107,17 +123,37 @@ fun AlarmScreen(
     modifier: Modifier = Modifier
 ) {
     val alarms by viewModel.alarms.collectAsState()
+    val currentTimeMs by viewModel.currentTime.collectAsState()
     val showAlarmDialog by viewModel.showAlarmDialog.collectAsState()
     val editingAlarm by viewModel.editingAlarm.collectAsState()
     val ringingAlarm by viewModel.ringingAlarm.collectAsState()
     val secretConfig by viewModel.secretConfig.collectAsState()
     val isAlarmForceArmed by viewModel.isAlarmForceArmed.collectAsState()
 
+    val context = LocalContext.current
     val primaryColor = MaterialTheme.colorScheme.primary
     val primaryMuted = MaterialTheme.colorScheme.primaryContainer
 
-    val nextActiveAlarm = remember(alarms) {
-        alarms.firstOrNull { it.isEnabled }
+    val sortedAlarms = remember(alarms) {
+        AlarmTimeCalculator.sortAlarmsChronologically(alarms)
+    }
+
+    val currentMinuteBucket = currentTimeMs / 60_000L
+    val nextAlarmInfo = remember(sortedAlarms, currentMinuteBucket) {
+        AlarmTimeCalculator.findNextAlarm(sortedAlarms, currentTimeMs)
+    }
+    val nextActiveAlarm = nextAlarmInfo?.first
+
+    val missingExactAlarmPermission = remember(currentMinuteBucket) {
+        !AlarmScheduler.canScheduleExactAlarms(context)
+    }
+    val missingNotificationPermission = remember(currentMinuteBucket) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+                PackageManager.PERMISSION_GRANTED
+        } else {
+            false
+        }
     }
 
     Box(
@@ -134,8 +170,83 @@ fun AlarmScreen(
             item {
                 Spacer(modifier = Modifier.height(12.dp))
 
+                // Subtle permission warning banner (only shown if OS blocks exact alarms or notifications)
+                if (missingExactAlarmPermission || missingNotificationPermission) {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+                        shape = RoundedCornerShape(18.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 12.dp)
+                            .liquidGlass(
+                                shape = RoundedCornerShape(18.dp),
+                                backgroundColor = DarkSurfaceVariant,
+                                borderWidth = 1.dp,
+                                borderBrush = glassBorderBrush(0.45f, 0.15f, 0.05f)
+                            )
+                            .clickable {
+                                val intent = if (missingExactAlarmPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                    Intent(
+                                        Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                                        Uri.parse("package:${context.packageName}")
+                                    )
+                                } else {
+                                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                        putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                    }
+                                }
+                                try {
+                                    context.startActivity(intent)
+                                } catch (_: Exception) {
+                                    context.startActivity(
+                                        Intent(
+                                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                            Uri.parse("package:${context.packageName}")
+                                        )
+                                    )
+                                }
+                            }
+                            .testTag("alarm_permission_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Warning,
+                                contentDescription = "Permission Needed",
+                                tint = TextPrimary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (missingExactAlarmPermission) {
+                                        "Allow exact alarms"
+                                    } else {
+                                        "Allow alarm notifications"
+                                    },
+                                    color = TextPrimary,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "Tap to open settings so alarms ring on time",
+                                    color = TextSecondary,
+                                    fontSize = 11.sp
+                                )
+                            }
+                        }
+                    }
+                }
+
                 // Next Alarm Hero Banner
-                if (nextActiveAlarm != null) {
+                if (nextActiveAlarm != null && nextAlarmInfo != null) {
+                    val triggerMs = nextAlarmInfo.second
+                    val countdownText = AlarmTimeCalculator.formatTimeUntil(triggerMs, currentTimeMs)
+                    val dayLabel = AlarmTimeCalculator.formatTriggerDayLabel(triggerMs, currentTimeMs)
                     Card(
                         colors = CardDefaults.cardColors(containerColor = Color.Transparent),
                         shape = RoundedCornerShape(24.dp),
@@ -173,7 +284,7 @@ fun AlarmScreen(
 
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "UPCOMING ALARM",
+                                    text = "NEXT ALARM • $dayLabel".uppercase(Locale.getDefault()),
                                     color = primaryColor,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
@@ -183,7 +294,7 @@ fun AlarmScreen(
                                     text = String.format(
                                         Locale.US,
                                         "%d:%02d %s",
-                                        nextActiveAlarm.hour,
+                                        if (nextActiveAlarm.hour == 0) 12 else nextActiveAlarm.hour,
                                         nextActiveAlarm.minute,
                                         if (nextActiveAlarm.isPm) "PM" else "AM"
                                     ),
@@ -193,7 +304,7 @@ fun AlarmScreen(
                                     fontFamily = FontFamily.Monospace
                                 )
                                 Text(
-                                    text = nextActiveAlarm.label,
+                                    text = "$countdownText • ${nextActiveAlarm.label}",
                                     color = TextSecondary,
                                     fontSize = 13.sp
                                 )
@@ -215,7 +326,7 @@ fun AlarmScreen(
             }
 
             // Alarms list
-            if (alarms.isEmpty()) {
+            if (sortedAlarms.isEmpty()) {
                 item {
                     Column(
                         modifier = Modifier
@@ -245,7 +356,7 @@ fun AlarmScreen(
                     }
                 }
             } else {
-                items(alarms, key = { it.id }) { alarm ->
+                items(sortedAlarms, key = { it.id }) { alarm ->
                     AlarmCard(
                         alarm = alarm,
                         primaryColor = primaryColor,
@@ -306,11 +417,12 @@ fun AlarmScreen(
             )
         }
 
-        // Alarm Ringing Simulation Screen
+        // Alarm Ringing Screen Overlay
         if (ringingAlarm != null) {
             AlarmRingingOverlay(
                 alarm = ringingAlarm!!,
                 primaryColor = primaryColor,
+                onSnooze = { viewModel.snoozeRingingAlarm(ringingAlarm!!) },
                 onDismiss = { viewModel.dismissRingingAlarm() }
             )
         }
@@ -366,7 +478,7 @@ fun AlarmCard(
                 Column {
                     Row(verticalAlignment = Alignment.Bottom) {
                         Text(
-                            text = String.format(Locale.US, "%d:%02d", alarm.hour, alarm.minute),
+                            text = String.format(Locale.US, "%d:%02d", if (alarm.hour == 0) 12 else alarm.hour, alarm.minute),
                             color = if (alarm.isEnabled) TextPrimary else TextTertiary,
                             fontSize = 38.sp,
                             fontWeight = FontWeight.Bold,
@@ -384,8 +496,9 @@ fun AlarmCard(
 
                     Spacer(modifier = Modifier.height(4.dp))
 
+                    val repeatLabel = AlarmTimeCalculator.formatRepeatSummary(alarm.daysOfWeek)
                     Text(
-                        text = alarm.label,
+                        text = "${alarm.label} • $repeatLabel",
                         color = if (alarm.isEnabled) TextSecondary else TextTertiary,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Medium
@@ -413,35 +526,44 @@ fun AlarmCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    for (i in 1..7) {
-                        val isSelected = activeDays.contains(i)
-                        Box(
-                            modifier = Modifier
-                                .size(28.dp)
-                                .background(
-                                    color = if (isSelected && alarm.isEnabled) primaryColor.copy(alpha = 0.2f)
-                                    else if (isSelected) DarkSurfaceVariant
-                                    else Color.Transparent,
-                                    shape = CircleShape
-                                )
-                                .border(
-                                    width = 1.dp,
+                if (activeDays.isEmpty()) {
+                    Text(
+                        text = "One-time alarm • ${alarm.ringtone}",
+                        color = if (alarm.isEnabled) TextSecondary else TextTertiary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                } else {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        for (i in 1..7) {
+                            val isSelected = activeDays.contains(i)
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .background(
+                                        color = if (isSelected && alarm.isEnabled) primaryColor.copy(alpha = 0.2f)
+                                        else if (isSelected) DarkSurfaceVariant
+                                        else Color.Transparent,
+                                        shape = CircleShape
+                                    )
+                                    .border(
+                                        width = 1.dp,
+                                        color = if (isSelected && alarm.isEnabled) primaryColor
+                                        else if (isSelected) TextTertiary
+                                        else DarkSurfaceVariant,
+                                        shape = CircleShape
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = dayNames[i - 1],
                                     color = if (isSelected && alarm.isEnabled) primaryColor
-                                    else if (isSelected) TextTertiary
-                                    else DarkSurfaceVariant,
-                                    shape = CircleShape
-                                ),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = dayNames[i - 1],
-                                color = if (isSelected && alarm.isEnabled) primaryColor
-                                else if (isSelected) TextSecondary
-                                else TextTertiary,
-                                fontSize = 11.sp,
-                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
-                            )
+                                    else if (isSelected) TextSecondary
+                                    else TextTertiary,
+                                    fontSize = 11.sp,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                                )
+                            }
                         }
                     }
                 }
@@ -502,7 +624,12 @@ fun AlarmEditorDialog(
     val amPmList = remember { listOf("AM", "PM") }
 
     var selectedHourIndex by remember {
-        mutableIntStateOf(hoursList.indexOf(alarm.hour.toString()).coerceAtLeast(0))
+        val h12 = when {
+            alarm.hour == 0 -> 12
+            alarm.hour > 12 -> alarm.hour - 12
+            else -> alarm.hour
+        }
+        mutableIntStateOf(hoursList.indexOf(h12.toString()).coerceAtLeast(0))
     }
     var selectedMinuteIndex by remember {
         mutableIntStateOf(alarm.minute.coerceIn(0, 59))
@@ -512,16 +639,19 @@ fun AlarmEditorDialog(
     }
 
     var label by remember { mutableStateOf(alarm.label) }
-    var ringtone by remember { mutableStateOf(alarm.ringtone) }
+    var ringtone by remember {
+        mutableStateOf(
+            if (alarm.ringtone.isBlank()) AlarmSoundController.PRESET_RINGTONES.first()
+            else alarm.ringtone
+        )
+    }
     var vibrate by remember { mutableStateOf(alarm.vibrate) }
+    var snoozeMinutes by remember { mutableIntStateOf(alarm.snoozeMinutes.coerceIn(1, 60)) }
 
-    // Active recurrence days (1=Mon..7=Sun)
+    // Active recurrence days (1=Mon..7=Sun); empty means one-time alarm ("Once")
     val dayNames = listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
     var selectedDays by remember {
-        mutableStateOf(
-            if (alarm.daysOfWeek.isBlank()) setOf(1, 2, 3, 4, 5)
-            else alarm.daysOfWeek.split(",").mapNotNull { it.trim().toIntOrNull() }.toSet()
-        )
+        mutableStateOf(AlarmTimeCalculator.parseDaysOfWeek(alarm.daysOfWeek))
     }
 
     // Force engine parameters
@@ -603,6 +733,7 @@ fun AlarmEditorDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(vertical = 8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
@@ -700,14 +831,25 @@ fun AlarmEditorDialog(
                 Spacer(modifier = Modifier.height(14.dp))
 
                 // Recurrence Day Chips
-                Text(
-                    text = "REPEAT DAYS",
-                    color = TextTertiary,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 1.sp,
-                    modifier = Modifier.align(Alignment.Start)
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "REPEAT DAYS",
+                        color = TextTertiary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 1.sp
+                    )
+                    Text(
+                        text = AlarmTimeCalculator.formatRepeatSummary(selectedDays.sorted().joinToString(",")),
+                        color = primaryColor,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
 
                 Spacer(modifier = Modifier.height(8.dp))
 
@@ -740,6 +882,98 @@ fun AlarmEditorDialog(
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold
                             )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                // Snooze Duration Selector
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Default.Snooze,
+                            contentDescription = "Snooze Duration",
+                            tint = TextSecondary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "SNOOZE",
+                            color = TextTertiary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.sp
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(5, 10, 15, 30).forEach { mins ->
+                            val isSelected = snoozeMinutes == mins
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (isSelected) primaryColor else DarkSurfaceVariant)
+                                    .clickable { snoozeMinutes = mins }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                                    .testTag("snooze_chip_$mins")
+                            ) {
+                                Text(
+                                    text = "${mins}m",
+                                    color = if (isSelected) Color.Black else TextSecondary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                // Ringtone Selector
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Default.MusicNote,
+                            contentDescription = "Ringtone",
+                            tint = TextSecondary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "RINGTONE",
+                            color = TextTertiary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.sp
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        AlarmSoundController.PRESET_RINGTONES.forEach { tone ->
+                            val isSelected = ringtone.equals(tone, ignoreCase = true)
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (isSelected) primaryColor else DarkSurfaceVariant)
+                                    .clickable { ringtone = tone }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = tone,
+                                    color = if (isSelected) Color.Black else TextSecondary,
+                                    fontSize = 11.sp,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                )
+                            }
                         }
                     }
                 }
@@ -797,6 +1031,8 @@ fun AlarmEditorDialog(
                             isPm = finalIsPm,
                             label = label.ifBlank { "Alarm" },
                             daysOfWeek = daysCsv,
+                            ringtone = ringtone,
+                            snoozeMinutes = snoozeMinutes,
                             vibrate = vibrate,
                             isEnabled = true
                         )
@@ -824,6 +1060,7 @@ fun AlarmEditorDialog(
 fun AlarmRingingOverlay(
     alarm: AlarmEntity,
     primaryColor: Color,
+    onSnooze: () -> Unit,
     onDismiss: () -> Unit
 ) {
     Box(
@@ -855,7 +1092,13 @@ fun AlarmRingingOverlay(
             Spacer(modifier = Modifier.height(28.dp))
 
             Text(
-                text = String.format(Locale.US, "%d:%02d %s", alarm.hour, alarm.minute, if (alarm.isPm) "PM" else "AM"),
+                text = String.format(
+                    Locale.US,
+                    "%d:%02d %s",
+                    if (alarm.hour == 0) 12 else alarm.hour,
+                    alarm.minute,
+                    if (alarm.isPm) "PM" else "AM"
+                ),
                 color = TextPrimary,
                 fontSize = 52.sp,
                 fontWeight = FontWeight.Bold,
@@ -878,21 +1121,43 @@ fun AlarmRingingOverlay(
                 horizontalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 Button(
-                    onClick = onDismiss,
-                    colors = ButtonDefaults.buttonColors(containerColor = DarkSurfaceVariant),
+                    onClick = onSnooze,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = DarkSurfaceVariant,
+                        contentColor = TextPrimary
+                    ),
                     shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.weight(1f).height(56.dp)
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(56.dp)
+                        .testTag("snooze_alarm_ring_button")
                 ) {
-                    Text("Snooze (10m)", color = TextPrimary, fontSize = 16.sp)
+                    Text(
+                        text = "Snooze (${alarm.snoozeMinutes}m)",
+                        color = TextPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
                 }
 
                 Button(
                     onClick = onDismiss,
-                    colors = ButtonDefaults.buttonColors(containerColor = RedAccent),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color.White,
+                        contentColor = Color.Black
+                    ),
                     shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.weight(1f).height(56.dp).testTag("dismiss_alarm_ring_button")
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(56.dp)
+                        .testTag("dismiss_alarm_ring_button")
                 ) {
-                    Text("Dismiss", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = "Dismiss",
+                        color = Color.Black,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
             }
         }

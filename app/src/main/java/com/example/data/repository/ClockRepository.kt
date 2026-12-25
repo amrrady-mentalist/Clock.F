@@ -11,6 +11,7 @@ class ClockRepository(private val dao: ClockDao) {
     val allAlarms: Flow<List<AlarmEntity>> = dao.getAllAlarms()
 
     suspend fun getAlarmById(id: Long): AlarmEntity? = dao.getAlarmById(id)
+    suspend fun getEnabledAlarmsOnce(): List<AlarmEntity> = dao.getEnabledAlarmsOnce()
     suspend fun insertAlarm(alarm: AlarmEntity): Long = dao.insertAlarm(alarm)
     suspend fun updateAlarm(alarm: AlarmEntity) = dao.updateAlarm(alarm)
     suspend fun deleteAlarm(alarm: AlarmEntity) = dao.deleteAlarm(alarm)

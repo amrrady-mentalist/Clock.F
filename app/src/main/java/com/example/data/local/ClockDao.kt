@@ -11,8 +11,11 @@ import kotlinx.coroutines.flow.Flow
 @Dao
 interface ClockDao {
     // Alarms
-    @Query("SELECT * FROM alarms ORDER BY hour ASC, minute ASC")
+    @Query("SELECT * FROM alarms ORDER BY isPm ASC, (CASE WHEN hour = 12 THEN 0 ELSE hour END) ASC, minute ASC")
     fun getAllAlarms(): Flow<List<AlarmEntity>>
+
+    @Query("SELECT * FROM alarms WHERE isEnabled = 1")
+    suspend fun getEnabledAlarmsOnce(): List<AlarmEntity>
 
     @Query("SELECT * FROM alarms WHERE id = :id")
     suspend fun getAlarmById(id: Long): AlarmEntity?
