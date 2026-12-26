@@ -702,12 +702,27 @@ fun AlarmEditorDialog(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = if (alarm.id == 0L) "Set Alarm" else "Edit Alarm",
-                    color = TextPrimary,
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Bold
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = if (alarm.id == 0L) "Set Alarm" else "Edit Alarm",
+                        color = TextPrimary,
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+
+                    if (isForceActive) {
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(4.dp)
+                                .background(
+                                    color = Color.White.copy(alpha = 0.7f),
+                                    shape = CircleShape
+                                )
+                                .testTag("alarm_editor_force_dot")
+                        )
+                    }
+                }
 
                 // Secret subtle trigger area: Tapping the icon 3 times opens hidden settings
                 Box(
