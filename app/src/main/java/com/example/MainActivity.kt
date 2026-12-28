@@ -24,6 +24,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -63,16 +64,23 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -88,6 +96,9 @@ import com.example.ui.theme.ClockTheme
 import com.example.ui.theme.DarkBg
 import com.example.ui.theme.DarkBgGradientBottom
 import com.example.ui.theme.DarkBgGradientTop
+import com.example.ui.theme.FrostedBackdropSurface
+import com.example.ui.theme.GlassBottomBarFallback
+import com.example.ui.theme.GlassBottomBarTint
 import com.example.ui.theme.GlassSurfaceDark
 import com.example.ui.theme.GlassSurfaceElevated
 import com.example.ui.theme.GlassSurfacePill
@@ -236,6 +247,10 @@ fun MainClockApp(viewModel: ClockViewModel) {
     var dotsTapCount by remember { mutableIntStateOf(0) }
     var lastDotsTapTime by remember { mutableLongStateOf(0L) }
 
+    val backdropLayer = rememberGraphicsLayer()
+    var contentPosInRoot by remember { mutableStateOf(Offset.Zero) }
+    var navBarPosInRoot by remember { mutableStateOf(Offset.Zero) }
+
     val primaryColor = MaterialTheme.colorScheme.primary
 
     val tabs = listOf(
@@ -352,6 +367,14 @@ fun MainClockApp(viewModel: ClockViewModel) {
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
+                    .onGloballyPositioned { contentPosInRoot = it.positionInRoot() }
+                    .drawWithContent {
+                        backdropLayer.record {
+                            drawRect(Color.Black)
+                            this@drawWithContent.drawContent()
+                        }
+                        drawLayer(backdropLayer)
+                    }
             ) {
                 AnimatedContent(
                     targetState = selectedTab,
@@ -368,7 +391,8 @@ fun MainClockApp(viewModel: ClockViewModel) {
             }
         }
 
-        // Apple Thick Slab Glass Floating Capsule Bottom Navigation Bar
+        // Apple Thick Slab Glass Floating Capsule Bottom Navigation Bar with Real Backdrop Blur
+        val navBarShape = RoundedCornerShape(36.dp)
         Box(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -379,18 +403,28 @@ fun MainClockApp(viewModel: ClockViewModel) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .appleThickGlass(
-                        shape = RoundedCornerShape(36.dp),
-                        backgroundColor = GlassSurfacePill,
-                        borderWidth = 1.25.dp,
-                        borderBrush = glassBorderBrush(0.65f, 0.22f, 0.08f),
-                        highlightAlpha = 0.40f
+                    .onGloballyPositioned { navBarPosInRoot = it.positionInRoot() }
+                    .clip(navBarShape)
+                    .border(
+                        width = 1.25.dp,
+                        brush = glassBorderBrush(0.65f, 0.22f, 0.08f),
+                        shape = navBarShape
                     )
-                    .padding(horizontal = 8.dp, vertical = 7.dp)
                     .testTag("bottom_nav_bar")
             ) {
+                FrostedBackdropSurface(
+                    backdropLayer = backdropLayer,
+                    contentPositionInRoot = contentPosInRoot,
+                    surfacePositionInRoot = navBarPosInRoot,
+                    blurRadius = 36.dp,
+                    tintColor = GlassBottomBarTint,
+                    fallbackColor = GlassBottomBarFallback,
+                    modifier = Modifier.matchParentSize()
+                )
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 7.dp),
                     horizontalArrangement = Arrangement.SpaceAround,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
