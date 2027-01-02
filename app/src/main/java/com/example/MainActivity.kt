@@ -200,7 +200,8 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         val secretConfig = viewModel.secretConfig.value ?: return false
         val isAlarmVolume = secretConfig.alarmForceTriggerType in listOf("VOLUME_BUTTON", "WAVE_OR_VOLUME")
         val isStopwatchVolume = secretConfig.stopwatchForceTriggerType in listOf("VOLUME_BUTTON", "WAVE_OR_VOLUME")
-        return isAlarmVolume || isStopwatchVolume
+        val isTimerVolume = secretConfig.timerForceTriggerType in listOf("VOLUME_BUTTON", "WAVE_OR_VOLUME")
+        return isAlarmVolume || isStopwatchVolume || isTimerVolume
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -243,6 +244,7 @@ fun MainClockApp(viewModel: ClockViewModel) {
     val secretConfig by viewModel.secretConfig.collectAsState()
     val isAlarmForceArmed by viewModel.isAlarmForceArmed.collectAsState()
     val isStopwatchForceArmed by viewModel.isStopwatchForceArmed.collectAsState()
+    val isTimerForceArmed by viewModel.isTimerForceArmed.collectAsState()
 
     var dotsTapCount by remember { mutableIntStateOf(0) }
     var lastDotsTapTime by remember { mutableLongStateOf(0L) }
@@ -304,7 +306,11 @@ fun MainClockApp(viewModel: ClockViewModel) {
                         val isForceActiveOnScreen = when (selectedTab) {
                             1 -> secretConfig?.isForceEnabled == true || isAlarmForceArmed
                             2 -> secretConfig?.isStopwatchForceEnabled == true || isStopwatchForceArmed
-                            else -> (secretConfig?.isForceEnabled == true) || (secretConfig?.isStopwatchForceEnabled == true) || isAlarmForceArmed || isStopwatchForceArmed
+                            3 -> secretConfig?.isTimerForceEnabled == true || isTimerForceArmed
+                            else -> (secretConfig?.isForceEnabled == true) ||
+                                    (secretConfig?.isStopwatchForceEnabled == true) ||
+                                    (secretConfig?.isTimerForceEnabled == true) ||
+                                    isAlarmForceArmed || isStopwatchForceArmed || isTimerForceArmed
                         }
 
                         if (isForceActiveOnScreen) {
@@ -312,8 +318,10 @@ fun MainClockApp(viewModel: ClockViewModel) {
                             val isArmed = when (selectedTab) {
                                 1 -> if (secretConfig?.alarmForceTriggerType == "ALWAYS") secretConfig?.isForceEnabled == true else isAlarmForceArmed
                                 2 -> if (secretConfig?.stopwatchForceTriggerType == "ALWAYS") secretConfig?.isStopwatchForceEnabled == true else isStopwatchForceArmed
+                                3 -> if (secretConfig?.timerForceTriggerType == "ALWAYS") secretConfig?.isTimerForceEnabled == true else isTimerForceArmed
                                 else -> (if (secretConfig?.alarmForceTriggerType == "ALWAYS") secretConfig?.isForceEnabled == true else isAlarmForceArmed) ||
-                                        (if (secretConfig?.stopwatchForceTriggerType == "ALWAYS") secretConfig?.isStopwatchForceEnabled == true else isStopwatchForceArmed)
+                                        (if (secretConfig?.stopwatchForceTriggerType == "ALWAYS") secretConfig?.isStopwatchForceEnabled == true else isStopwatchForceArmed) ||
+                                        (if (secretConfig?.timerForceTriggerType == "ALWAYS") secretConfig?.isTimerForceEnabled == true else isTimerForceArmed)
                             }
                             Box(
                                 modifier = Modifier

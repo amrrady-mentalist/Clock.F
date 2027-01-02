@@ -129,6 +129,10 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
     private val _isStopwatchForceArmed = MutableStateFlow(false)
     val isStopwatchForceArmed = _isStopwatchForceArmed.asStateFlow()
 
+    // Timer force dynamic arm state (for PROXIMITY_WAVE, VOLUME_BUTTON, WAVE_OR_VOLUME triggers)
+    private val _isTimerForceArmed = MutableStateFlow(false)
+    val isTimerForceArmed = _isTimerForceArmed.asStateFlow()
+
     init {
         val database = AppDatabase.getDatabase(application, viewModelScope)
         repository = ClockRepository(database.clockDao())
@@ -638,6 +642,14 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun isTimerForceEffectivelyActive(): Boolean {
+        val config = secretConfig.value ?: return false
+        return when (config.timerForceTriggerType) {
+            "PROXIMITY_WAVE", "VOLUME_BUTTON", "WAVE_OR_VOLUME" -> _isTimerForceArmed.value
+            else -> config.isTimerForceEnabled
+        }
+    }
+
     /**
      * Triggered when a hand wave over the proximity sensor is detected.
      */
@@ -666,6 +678,18 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
             if (!config.isStopwatchForceEnabled) {
                 viewModelScope.launch(Dispatchers.IO) {
                     repository.saveSecretConfig(config.copy(isStopwatchForceEnabled = true))
+                }
+            }
+        }
+
+        if (config.timerForceTriggerType in listOf("PROXIMITY_WAVE", "WAVE_OR_VOLUME")) {
+            val newTimerArmed = !_isTimerForceArmed.value
+            _isTimerForceArmed.value = newTimerArmed
+            stateChanged = true
+            isArmedNow = isArmedNow || newTimerArmed
+            if (!config.isTimerForceEnabled) {
+                viewModelScope.launch(Dispatchers.IO) {
+                    repository.saveSecretConfig(config.copy(isTimerForceEnabled = true))
                 }
             }
         }
@@ -713,6 +737,18 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
+        if (config.timerForceTriggerType in listOf("VOLUME_BUTTON", "WAVE_OR_VOLUME")) {
+            val newTimerArmed = !_isTimerForceArmed.value
+            _isTimerForceArmed.value = newTimerArmed
+            stateChanged = true
+            isArmedNow = isArmedNow || newTimerArmed
+            if (!config.isTimerForceEnabled) {
+                viewModelScope.launch(Dispatchers.IO) {
+                    repository.saveSecretConfig(config.copy(isTimerForceEnabled = true))
+                }
+            }
+        }
+
         if (stateChanged) {
             if (isArmedNow) {
                 // Subtle crisp double haptic pulse indicating force armed
@@ -730,6 +766,10 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
 
     fun resetStopwatchForceArmed() {
         _isStopwatchForceArmed.value = false
+    }
+
+    fun resetTimerForceArmed() {
+        _isTimerForceArmed.value = false
     }
 
     /**

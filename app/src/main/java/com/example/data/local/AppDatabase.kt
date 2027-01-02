@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -11,7 +12,7 @@ import kotlinx.coroutines.launch
 
 @Database(
     entities = [AlarmEntity::class, WorldCityEntity::class, SecretConfigEntity::class],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -21,6 +22,16 @@ abstract class AppDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE secret_config ADD COLUMN isTimerForceEnabled INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE secret_config ADD COLUMN forcedTimerHours INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE secret_config ADD COLUMN forcedTimerMinutes INTEGER NOT NULL DEFAULT 5")
+                db.execSQL("ALTER TABLE secret_config ADD COLUMN forcedTimerSeconds INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE secret_config ADD COLUMN timerForceTriggerType TEXT NOT NULL DEFAULT 'ALWAYS'")
+            }
+        }
+
         fun getDatabase(context: Context, scope: CoroutineScope): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -28,6 +39,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "clock_database"
                 )
+                    .addMigrations(MIGRATION_5_6)
                     .addCallback(DatabaseCallback(scope))
                     .fallbackToDestructiveMigration()
                     .build()

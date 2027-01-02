@@ -136,7 +136,28 @@ fun SecretSettingsDialog(
         mutableStateOf(secretConfig?.alarmForceTriggerType ?: "ALWAYS")
     }
 
+    var isTimerForceEnabled by remember(secretConfig) {
+        mutableStateOf(secretConfig?.isTimerForceEnabled ?: false)
+    }
+
+    var forcedTimerHours by remember(secretConfig) {
+        mutableIntStateOf(secretConfig?.forcedTimerHours ?: 0)
+    }
+
+    var forcedTimerMinutes by remember(secretConfig) {
+        mutableIntStateOf(secretConfig?.forcedTimerMinutes ?: 5)
+    }
+
+    var forcedTimerSeconds by remember(secretConfig) {
+        mutableIntStateOf(secretConfig?.forcedTimerSeconds ?: 0)
+    }
+
+    var timerForceTriggerType by remember(secretConfig) {
+        mutableStateOf(secretConfig?.timerForceTriggerType ?: "ALWAYS")
+    }
+
     val hoursList = remember { (1..12).map { it.toString() } }
+    val timerHoursList = remember { (0..23).map { String.format(Locale.US, "%02d", it) } }
     val minutesList = remember { (0..59).map { String.format(Locale.US, "%02d", it) } }
     val amPmList = remember { listOf("AM", "PM") }
     val centisecondsList = remember { (0..99).map { String.format(Locale.US, "%02d", it) } }
@@ -145,6 +166,9 @@ fun SecretSettingsDialog(
     val minuteIndex = forcedMinute.coerceIn(0, 59)
     val amPmIndex = if (forcedIsPm) 1 else 0
     val centisecondIndex = forcedStopwatchCentiseconds.coerceIn(0, 99)
+    val timerHourIndex = forcedTimerHours.coerceIn(0, 23)
+    val timerMinuteIndex = forcedTimerMinutes.coerceIn(0, 59)
+    val timerSecondIndex = forcedTimerSeconds.coerceIn(0, 59)
 
     val primaryColor = MaterialTheme.colorScheme.primary
 
@@ -783,6 +807,199 @@ fun SecretSettingsDialog(
                     }
                 }
 
+                // Section 3c: Timer Duration Force
+                Card(
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (isTimerForceEnabled) SecretAura.copy(alpha = 0.15f) else DarkBg
+                    ),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Timer Wheel Force",
+                                    color = TextPrimary,
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "Timer duration wheels decelerate naturally onto your forced hours, minutes, and seconds",
+                                    color = TextSecondary,
+                                    fontSize = 12.sp
+                                )
+                            }
+
+                            Switch(
+                                checked = isTimerForceEnabled,
+                                onCheckedChange = { isTimerForceEnabled = it },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.Black,
+                                    checkedTrackColor = SecretAura
+                                ),
+                                modifier = Modifier.testTag("timer_force_switch")
+                            )
+                        }
+
+                        AnimatedVisibility(visible = isTimerForceEnabled) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 14.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Text(
+                                    text = "FORCED TIMER DURATION",
+                                    color = TextTertiary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = 1.2.sp
+                                )
+
+                                Spacer(modifier = Modifier.height(10.dp))
+
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(DarkSurface)
+                                        .padding(vertical = 10.dp, horizontal = 6.dp),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    WheelPicker(
+                                        items = timerHoursList,
+                                        selectedIndex = timerHourIndex,
+                                        onItemSelected = { forcedTimerHours = it },
+                                        width = 64.dp,
+                                        testTag = "forced_timer_hour_picker"
+                                    )
+
+                                    Text(":", color = SecretAura, fontSize = 28.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 4.dp))
+
+                                    WheelPicker(
+                                        items = minutesList,
+                                        selectedIndex = timerMinuteIndex,
+                                        onItemSelected = { forcedTimerMinutes = it },
+                                        width = 64.dp,
+                                        testTag = "forced_timer_minute_picker"
+                                    )
+
+                                    Text(":", color = SecretAura, fontSize = 28.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 4.dp))
+
+                                    WheelPicker(
+                                        items = minutesList,
+                                        selectedIndex = timerSecondIndex,
+                                        onItemSelected = { forcedTimerSeconds = it },
+                                        width = 64.dp,
+                                        testTag = "forced_timer_second_picker"
+                                    )
+                                }
+
+                                Spacer(modifier = Modifier.height(8.dp))
+
+                                Text(
+                                    text = String.format(
+                                        Locale.US,
+                                        "Target: %02d:%02d:%02d",
+                                        forcedTimerHours,
+                                        forcedTimerMinutes,
+                                        forcedTimerSeconds
+                                    ),
+                                    color = SecretAura,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+
+                                Spacer(modifier = Modifier.height(16.dp))
+                                HorizontalDivider(color = DividerColor.copy(alpha = 0.5f))
+                                Spacer(modifier = Modifier.height(14.dp))
+
+                                Text(
+                                    text = "TIMER FORCE TRIGGER",
+                                    color = TextTertiary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = 1.2.sp
+                                )
+
+                                Spacer(modifier = Modifier.height(10.dp))
+
+                                val timerTriggerOptions = listOf(
+                                    Triple("ALWAYS", "Always Active", "Continuous force on all timer wheel scrolls"),
+                                    Triple("VOLUME_BUTTON", "Volume Button", "Click Vol Up/Down to silently arm/disarm"),
+                                    Triple("PROXIMITY_WAVE", "Proximity Wave", "Wave hand over top sensor to arm/disarm"),
+                                    Triple("WAVE_OR_VOLUME", "Wave or Volume", "Synced: wave or volume clicks toggle armed/disarmed")
+                                )
+
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    timerTriggerOptions.forEach { (typeKey, title, desc) ->
+                                        val isSelected = timerForceTriggerType == typeKey
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(if (isSelected) SecretAura.copy(alpha = 0.22f) else DarkSurfaceVariant)
+                                                .border(
+                                                    width = if (isSelected) 1.5.dp else 1.dp,
+                                                    color = if (isSelected) SecretAura else Color(0x1AFFFFFF),
+                                                    shape = RoundedCornerShape(12.dp)
+                                                )
+                                                .clickable { timerForceTriggerType = typeKey }
+                                                .padding(horizontal = 14.dp, vertical = 10.dp)
+                                                .testTag("timer_trigger_${typeKey.lowercase()}"),
+                                            contentAlignment = Alignment.CenterStart
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = title,
+                                                        color = if (isSelected) SecretAura else TextPrimary,
+                                                        fontSize = 13.sp,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                    Text(
+                                                        text = desc,
+                                                        color = if (isSelected) TextPrimary.copy(alpha = 0.9f) else TextSecondary,
+                                                        fontSize = 11.sp
+                                                    )
+                                                }
+                                                if (isSelected) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(22.dp)
+                                                            .background(SecretAura, CircleShape),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Default.Check,
+                                                            contentDescription = "Selected",
+                                                            tint = Color.Black,
+                                                            modifier = Modifier.size(14.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // Section 4: Stealth & Security Protection
                 Card(
                     colors = CardDefaults.cardColors(containerColor = DarkBg),
@@ -859,7 +1076,7 @@ fun SecretSettingsDialog(
                         )
                         Spacer(modifier = Modifier.width(10.dp))
                         Text(
-                            text = "Stealth shortcuts:\n• Long-press top header title (Opens Settings)\n• Double-tap colon (:) in Alarm Time Editor\n• Long-press Stopwatch display to toggle 1/100s force\n• Long-press '+' FAB in Alarms to toggle alarm force",
+                            text = "Stealth shortcuts:\n• Long-press top header title (Opens Settings)\n• Double-tap colon (:) in Alarm or Timer wheel picker\n• Long-press Stopwatch display to toggle 1/100s force\n• Long-press '+' FAB in Alarms to toggle alarm force",
                             color = TextSecondary,
                             fontSize = 12.sp,
                             lineHeight = 18.sp
@@ -883,6 +1100,11 @@ fun SecretSettingsDialog(
                             forcedStopwatchCentiseconds = forcedStopwatchCentiseconds,
                             stopwatchForceTriggerStopCount = stopwatchForceTriggerStopCount,
                             stopwatchForceTriggerType = stopwatchForceTriggerType,
+                            isTimerForceEnabled = isTimerForceEnabled,
+                            forcedTimerHours = forcedTimerHours,
+                            forcedTimerMinutes = forcedTimerMinutes,
+                            forcedTimerSeconds = forcedTimerSeconds,
+                            timerForceTriggerType = timerForceTriggerType,
                             forceMode = "MAGNETIC",
                             accentColorTheme = selectedAccentName,
                             secretPin = pinCode,

@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -44,11 +45,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.local.SecretConfigEntity
 import com.example.ui.components.CircularProgressTimer
 import com.example.ui.components.WheelPicker
 import com.example.ui.theme.AmberAccent
@@ -79,6 +82,8 @@ fun TimerScreen(
     val isRunning by viewModel.isTimerRunning.collectAsState()
     val isFinished by viewModel.isTimerFinished.collectAsState()
     val timerEndWallTimeMs by viewModel.timerEndWallTimeMs.collectAsState()
+    val secretConfig by viewModel.secretConfig.collectAsState()
+    val isTimerForceArmed by viewModel.isTimerForceArmed.collectAsState()
 
     val primaryColor = MaterialTheme.colorScheme.primary
 
@@ -89,10 +94,6 @@ fun TimerScreen(
     val hours = remainingSeconds / 3600
     val minutes = (remainingSeconds % 3600) / 60
     val seconds = remainingSeconds % 60
-
-    val hoursList = remember { (0..23).map { String.format(Locale.US, "%02d", it) } }
-    val minutesList = remember { (0..59).map { String.format(Locale.US, "%02d", it) } }
-    val secondsList = remember { (0..59).map { String.format(Locale.US, "%02d", it) } }
 
     var pickerHours by remember { mutableIntStateOf(totalSeconds / 3600) }
     var pickerMinutes by remember { mutableIntStateOf((totalSeconds % 3600) / 60) }
@@ -175,77 +176,19 @@ fun TimerScreen(
                     }
                 }
             } else {
-                // Time Duration Wheel Selector
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .appleThickGlass(
-                            shape = RoundedCornerShape(26.dp),
-                            backgroundColor = GlassSurfaceDark,
-                            borderWidth = 1.2.dp,
-                            borderBrush = glassBorderBrush(0.55f, 0.18f, 0.06f),
-                            highlightAlpha = 0.35f
-                        )
-                        .testTag("timer_picker_card")
-                ) {
-                    Column(
-                        modifier = Modifier.padding(20.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Text(
-                            text = "SET DURATION",
-                            color = TextTertiary,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 1.5.sp
-                        )
-
-                        Spacer(modifier = Modifier.height(16.dp))
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                WheelPicker(
-                                    items = hoursList,
-                                    selectedIndex = pickerHours,
-                                    onItemSelected = { pickerHours = it },
-                                    width = 68.dp,
-                                    testTag = "timer_hours_picker"
-                                )
-                                Text("hours", color = TextSecondary, fontSize = 11.sp)
-                            }
-
-                            Text(":", color = primaryColor, fontSize = 28.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 8.dp))
-
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                WheelPicker(
-                                    items = minutesList,
-                                    selectedIndex = pickerMinutes,
-                                    onItemSelected = { pickerMinutes = it },
-                                    width = 68.dp,
-                                    testTag = "timer_minutes_picker"
-                                )
-                                Text("min", color = TextSecondary, fontSize = 11.sp)
-                            }
-
-                            Text(":", color = primaryColor, fontSize = 28.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 8.dp))
-
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                WheelPicker(
-                                    items = secondsList,
-                                    selectedIndex = pickerSeconds,
-                                    onItemSelected = { pickerSeconds = it },
-                                    width = 68.dp,
-                                    testTag = "timer_seconds_picker"
-                                )
-                                Text("sec", color = TextSecondary, fontSize = 11.sp)
-                            }
-                        }
-                    }
-                }
+                // Time Duration Wheel Selector (with Timer Force Engine integration)
+                TimerDurationPickerCard(
+                    pickerHours = pickerHours,
+                    pickerMinutes = pickerMinutes,
+                    pickerSeconds = pickerSeconds,
+                    secretConfig = secretConfig,
+                    isTimerForceArmed = isTimerForceArmed,
+                    primaryColor = primaryColor,
+                    onHoursSelected = { pickerHours = it },
+                    onMinutesSelected = { pickerMinutes = it },
+                    onSecondsSelected = { pickerSeconds = it },
+                    onSecretColonTap = { viewModel.onSecretTriggerAttempt() }
+                )
             }
 
             Spacer(modifier = Modifier.height(24.dp))
@@ -429,6 +372,169 @@ fun TimerScreen(
                     ) {
                         Text("Dismiss", fontSize = 16.sp, fontWeight = FontWeight.Bold)
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun TimerDurationPickerCard(
+    pickerHours: Int,
+    pickerMinutes: Int,
+    pickerSeconds: Int,
+    secretConfig: SecretConfigEntity?,
+    isTimerForceArmed: Boolean,
+    primaryColor: Color,
+    onHoursSelected: (Int) -> Unit,
+    onMinutesSelected: (Int) -> Unit,
+    onSecondsSelected: (Int) -> Unit,
+    onSecretColonTap: () -> Unit = {},
+    modifier: Modifier = Modifier
+) {
+    val hoursList = remember { (0..23).map { String.format(Locale.US, "%02d", it) } }
+    val minutesList = remember { (0..59).map { String.format(Locale.US, "%02d", it) } }
+    val secondsList = remember { (0..59).map { String.format(Locale.US, "%02d", it) } }
+
+    val isForceActive = remember(
+        secretConfig?.isTimerForceEnabled,
+        secretConfig?.timerForceTriggerType,
+        isTimerForceArmed
+    ) {
+        when (secretConfig?.timerForceTriggerType) {
+            "PROXIMITY_WAVE", "VOLUME_BUTTON", "WAVE_OR_VOLUME" -> isTimerForceArmed
+            else -> secretConfig?.isTimerForceEnabled == true
+        }
+    }
+
+    val forcedHoursTarget = remember(secretConfig?.forcedTimerHours) {
+        secretConfig?.forcedTimerHours?.coerceIn(0, 23)
+    }
+    val forcedMinutesTarget = remember(secretConfig?.forcedTimerMinutes) {
+        secretConfig?.forcedTimerMinutes?.coerceIn(0, 59)
+    }
+    val forcedSecondsTarget = remember(secretConfig?.forcedTimerSeconds) {
+        secretConfig?.forcedTimerSeconds?.coerceIn(0, 59)
+    }
+    val forceMode = secretConfig?.forceMode ?: "MAGNETIC"
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .appleThickGlass(
+                shape = RoundedCornerShape(26.dp),
+                backgroundColor = GlassSurfaceDark,
+                borderWidth = 1.2.dp,
+                borderBrush = glassBorderBrush(0.55f, 0.18f, 0.06f),
+                highlightAlpha = 0.35f
+            )
+            .testTag("timer_picker_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "SET DURATION",
+                    color = TextTertiary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.5.sp
+                )
+                if (isForceActive) {
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(4.dp)
+                            .background(
+                                color = Color.White.copy(alpha = 0.7f),
+                                shape = CircleShape
+                            )
+                            .testTag("timer_force_dot")
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    WheelPicker(
+                        items = hoursList,
+                        selectedIndex = pickerHours.coerceIn(0, 23),
+                        onItemSelected = onHoursSelected,
+                        width = 68.dp,
+                        isForceEnabled = isForceActive,
+                        forcedTargetIndex = forcedHoursTarget,
+                        forceMode = forceMode,
+                        testTag = "timer_hours_picker"
+                    )
+                    Text("hours", color = TextSecondary, fontSize = 11.sp)
+                }
+
+                Text(
+                    text = ":",
+                    color = primaryColor,
+                    fontSize = 28.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .padding(horizontal = 8.dp)
+                        .pointerInput(Unit) {
+                            detectTapGestures(
+                                onDoubleTap = { onSecretColonTap() },
+                                onLongPress = { onSecretColonTap() }
+                            )
+                        }
+                        .testTag("timer_colon_1")
+                )
+
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    WheelPicker(
+                        items = minutesList,
+                        selectedIndex = pickerMinutes.coerceIn(0, 59),
+                        onItemSelected = onMinutesSelected,
+                        width = 68.dp,
+                        isForceEnabled = isForceActive,
+                        forcedTargetIndex = forcedMinutesTarget,
+                        forceMode = forceMode,
+                        testTag = "timer_minutes_picker"
+                    )
+                    Text("min", color = TextSecondary, fontSize = 11.sp)
+                }
+
+                Text(
+                    text = ":",
+                    color = primaryColor,
+                    fontSize = 28.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .padding(horizontal = 8.dp)
+                        .pointerInput(Unit) {
+                            detectTapGestures(
+                                onDoubleTap = { onSecretColonTap() },
+                                onLongPress = { onSecretColonTap() }
+                            )
+                        }
+                        .testTag("timer_colon_2")
+                )
+
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    WheelPicker(
+                        items = secondsList,
+                        selectedIndex = pickerSeconds.coerceIn(0, 59),
+                        onItemSelected = onSecondsSelected,
+                        width = 68.dp,
+                        isForceEnabled = isForceActive,
+                        forcedTargetIndex = forcedSecondsTarget,
+                        forceMode = forceMode,
+                        testTag = "timer_seconds_picker"
+                    )
+                    Text("sec", color = TextSecondary, fontSize = 11.sp)
                 }
             }
         }
